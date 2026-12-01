@@ -26,8 +26,8 @@ const validateId = (id) => {
     return {
       valid: false,
       messageObj: {
-      'message': 'Invalid id provided.',
-      'long_message': 'Id can only be integer.',
+        'message': 'Invalid id provided.',
+        'long_message': 'Id can only be integer.',
       },
     };
   }
@@ -36,8 +36,8 @@ const validateId = (id) => {
     return {
       valid: false,
       messageObj: {
-      'message': 'Invalid id provided.',
-      'long_message': 'Cannot find client with that id.',
+        'message': 'Invalid id provided.',
+        'long_message': 'Cannot find client with that id.',
       },
     };
   }
@@ -55,8 +55,8 @@ const validatePriority = (priority) => {
     return {
       valid: false,
       messageObj: {
-      'message': 'Invalid priority provided.',
-      'long_message': 'Priority can only be positive integer.',
+        'message': 'Invalid priority provided.',
+        'long_message': 'Priority can only be positive integer.',
       },
     };
   }
@@ -95,7 +95,7 @@ app.get('/api/v1/clients/:id', (req, res) => {
   const id = parseInt(req.params.id , 10);
   const { valid, messageObj } = validateId(id);
   if (!valid) {
-    res.status(400).send(messageObj);
+    return res.status(400).send(messageObj);
   }
   return res.status(200).send(db.prepare('select * from clients where id = ?').get(id));
 });
@@ -109,16 +109,16 @@ app.get('/api/v1/clients/:id', (req, res) => {
  * This API should return list of clients on success
  *
  * PUT /api/v1/clients/{client_id} - change the status of a client
- *    Data:
- *      status (optional): 'backlog' | 'in-progress' | 'complete',
- *      priority (optional): integer,
+ * Data:
+ * status (optional): 'backlog' | 'in-progress' | 'complete',
+ * priority (optional): integer,
  *
  */
 app.put('/api/v1/clients/:id', (req, res) => {
   const id = parseInt(req.params.id , 10);
   const { valid, messageObj } = validateId(id);
   if (!valid) {
-    res.status(400).send(messageObj);
+    return res.status(400).send(messageObj);
   }
 
   let { status, priority } = req.body;
@@ -127,8 +127,56 @@ app.put('/api/v1/clients/:id', (req, res) => {
 
   /* ---------- Update code below ----------*/
 
+  // 1. Check the input
+  const validStatuses = ['backlog', 'in-progress', 'complete'];
+  if (status !== undefined && !validStatuses.includes(status)) {
+    return res.status(400).send({
+      'message': 'Invalid status provided.',
+      'long_message': 'Status can only be one of the following: [backlog | in-progress | complete].',
+    });
+  }
+  if (priority !== undefined && (!Number.isInteger(priority) || priority < 1)) {
+    return res.status(400).send({
+      'message': 'Invalid priority provided.',
+      'long_message': 'Priority can only be positive integer.',
+    });
+  }
 
+  // 2. Work out where the card is now and where it should go
+  const oldStatus = client.status;
+  const oldPriority = client.priority;
+  const newStatus = status === undefined ? oldStatus : status;
 
+  // 3. Nothing changed, so do nothing
+  if (newStatus === oldStatus && (priority === undefined || priority === oldPriority)) {
+    return res.status(200).send(clients);
+  }
+
+  // 4. Do all the updates together, so a failure cannot leave a broken order
+  const moveClient = db.transaction(() => {
+    // a) close the gap in the old lane
+    db.prepare('update clients set priority = priority - 1 where status = ? and priority > ?')
+      .run(oldStatus, oldPriority);
+
+    // b) count the other cards in the new lane
+    const count = db.prepare('select count(*) as total from clients where status = ? and id != ?')
+      .get(newStatus, id).total;
+
+    // c) no priority given, or too big: put the card at the bottom
+    const newPriority = priority === undefined ? count + 1 : Math.min(priority, count + 1);
+
+    // d) make room in the new lane
+    db.prepare('update clients set priority = priority + 1 where status = ? and priority >= ? and id != ?')
+      .run(newStatus, newPriority, id);
+
+    // e) save the card in its new place
+    db.prepare('update clients set status = ?, priority = ? where id = ?')
+      .run(newStatus, newPriority, id);
+  });
+  moveClient();
+
+  // 5. Send back the updated list
+  clients = db.prepare('select * from clients').all();
   return res.status(200).send(clients);
 });
 
